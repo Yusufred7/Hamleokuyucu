@@ -181,6 +181,11 @@ jobs:
               private var menuOpen = false
               private var dot: View? = null
               private var mode = "analyze"
+              private var capW = 0
+              private var capH = 0
+              private var reader: ImageReader? = null
+              private var vd: android.hardware.display.VirtualDisplay? = null
+              private var held: android.media.Image? = null
 
               override fun onBind(i: Intent?): IBinder? = null
               private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
@@ -201,7 +206,7 @@ jobs:
                   projection = mpm.getMediaProjection(i.getIntExtra("code", 0), data)
                   projection!!.registerCallback(object : MediaProjection.Callback() { override fun onStop() { stopSelf() } }, h)
                   wm = getSystemService(WINDOW_SERVICE) as WindowManager
-                  setupWeb(); setupBubble()
+                  setupCapture(); setupWeb(); setupBubble()
                   return START_NOT_STICKY
               }
 
@@ -249,7 +254,6 @@ jobs:
                   }
                   menu.addView(item("Hamleyi göster") { act("analyze") })
                   menu.addView(item("Öğren (oyun başında)") { act("learn") })
-                  menu.addView(item("Kapat") { stopSelf() })
                   menuLp = lp(WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE)
                   wm.addView(bubble, bubbleLp)
               }
@@ -267,30 +271,40 @@ jobs:
                   if (menuOpen) toggleMenu()
                   mode = m
                   bubble.visibility = View.INVISIBLE
-                  h.postDelayed({ capture() }, 400)
+                  h.postDelayed({ capture() }, 300)
+              }
+
+              private fun setupCapture() {
+                  val dm = DisplayMetrics()
+                  @Suppress("DEPRECATION") wm.defaultDisplay.getRealMetrics(dm)
+                  capW = dm.widthPixels; capH = dm.heightPixels
+                  val r = ImageReader.newInstance(capW, capH, PixelFormat.RGBA_8888, 3)
+                  r.setOnImageAvailableListener({ rr ->
+                      val img = rr.acquireLatestImage() ?: return@setOnImageAvailableListener
+                      held?.close(); held = img
+                  }, h)
+                  reader = r
+                  vd = projection!!.createVirtualDisplay("cap", capW, capH, dm.densityDpi,
+                      DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, r.surface, null, h)
               }
 
               private fun capture() {
-                  val dm = DisplayMetrics()
-                  @Suppress("DEPRECATION") wm.defaultDisplay.getRealMetrics(dm)
-                  val w = dm.widthPixels; val hp = dm.heightPixels
-                  val reader = ImageReader.newInstance(w, hp, PixelFormat.RGBA_8888, 2)
-                  var done = false
-                  val vd = projection!!.createVirtualDisplay("cap", w, hp, dm.densityDpi,
-                      DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, reader.surface, null, h)
-                  reader.setOnImageAvailableListener({ r ->
-                      val img = r.acquireLatestImage() ?: return@setOnImageAvailableListener
-                      if (done) { img.close(); return@setOnImageAvailableListener }
-                      done = true
+                  try {
+                      val img = held
+                      if (img == null) { toast("Ekran alınamadı, tekrar dene"); return }
                       val pl = img.planes[0]
-                      val pad = pl.rowStride - pl.pixelStride * w
-                      val raw = Bitmap.createBitmap(w + pad / pl.pixelStride, hp, Bitmap.Config.ARGB_8888)
-                      raw.copyPixelsFromBuffer(pl.buffer); img.close()
-                      val bmp = Bitmap.createBitmap(raw, 0, 0, w, hp)
-                      vd.release(); r.close()
+                      val pad = pl.rowStride - pl.pixelStride * capW
+                      val raw = Bitmap.createBitmap(capW + pad / pl.pixelStride, capH, Bitmap.Config.ARGB_8888)
+                      pl.buffer.rewind()
+                      raw.copyPixelsFromBuffer(pl.buffer)
+                      val bmp = Bitmap.createBitmap(raw, 0, 0, capW, capH)
                       bubble.visibility = View.VISIBLE
                       send(bmp)
-                  }, h)
+                  } catch (e: Exception) {
+                      toast("Hata: " + e.message)
+                  } finally {
+                      bubble.visibility = View.VISIBLE
+                  }
               }
 
               private fun send(bmp: Bitmap) {
@@ -323,6 +337,7 @@ jobs:
                   removeDot()
                   try { wm.removeView(bubble) } catch (e: Exception) {}
                   if (menuOpen) try { wm.removeView(menu) } catch (e: Exception) {}
+                  try { held?.close(); vd?.release(); reader?.close() } catch (e: Exception) {}
                   projection?.stop()
                   super.onDestroy()
               }
