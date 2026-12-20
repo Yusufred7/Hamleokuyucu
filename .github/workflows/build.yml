@@ -1,0 +1,488 @@
+name: apk
+on: workflow_dispatch
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: android-actions/setup-android@v3
+      - uses: gradle/actions/setup-gradle@v3
+        with:
+          gradle-version: "8.2"
+      - name: Proje dosyalarini olustur
+        run: |
+          mkdir -p SatrancYardimci/.
+          cat > SatrancYardimci/settings.gradle.kts <<'EOF_0'
+          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement { repositories { google(); mavenCentral() } }
+          rootProject.name = "SatrancYardimci"
+          include(":app")
+
+          EOF_0
+          mkdir -p SatrancYardimci/.
+          cat > SatrancYardimci/build.gradle.kts <<'EOF_1'
+          plugins {
+              id("com.android.application") version "8.2.2" apply false
+              id("org.jetbrains.kotlin.android") version "1.9.22" apply false
+          }
+
+          EOF_1
+          mkdir -p SatrancYardimci/.
+          cat > SatrancYardimci/gradle.properties <<'EOF_2'
+          org.gradle.jvmargs=-Xmx2g
+          android.useAndroidX=true
+
+          EOF_2
+          mkdir -p SatrancYardimci/app
+          cat > SatrancYardimci/app/build.gradle.kts <<'EOF_3'
+          plugins {
+              id("com.android.application")
+              id("org.jetbrains.kotlin.android")
+          }
+          android {
+              namespace = "com.satranc.yardimci"
+              compileSdk = 34
+              defaultConfig {
+                  applicationId = "com.satranc.yardimci"
+                  minSdk = 29
+                  targetSdk = 34
+                  versionCode = 1
+                  versionName = "1.0"
+              }
+              compileOptions {
+                  sourceCompatibility = JavaVersion.VERSION_17
+                  targetCompatibility = JavaVersion.VERSION_17
+              }
+              kotlinOptions { jvmTarget = "17" }
+          }
+
+          EOF_3
+          mkdir -p SatrancYardimci/app/src/main
+          cat > SatrancYardimci/app/src/main/AndroidManifest.xml <<'EOF_4'
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+              <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+              <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
+              <uses-permission android:name="android.permission.INTERNET" />
+              <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+              <application android:label="Satranç Yardımcı" android:theme="@android:style/Theme.DeviceDefault.Light">
+                  <activity android:name=".MainActivity" android:exported="true">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+                  <service android:name=".OverlayService" android:exported="false"
+                      android:foregroundServiceType="mediaProjection" />
+              </application>
+          </manifest>
+
+          EOF_4
+          mkdir -p SatrancYardimci/app/src/main/java/com/satranc/yardimci
+          cat > SatrancYardimci/app/src/main/java/com/satranc/yardimci/MainActivity.kt <<'EOF_5'
+          package com.satranc.yardimci
+
+          import android.Manifest
+          import android.app.Activity
+          import android.content.Intent
+          import android.media.projection.MediaProjectionManager
+          import android.net.Uri
+          import android.os.Bundle
+          import android.provider.Settings
+          import android.view.Gravity
+          import android.widget.Button
+          import android.widget.LinearLayout
+          import android.widget.TextView
+
+          class MainActivity : Activity() {
+              override fun onCreate(b: Bundle?) {
+                  super.onCreate(b)
+                  val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(48, 96, 48, 48); gravity = Gravity.CENTER_HORIZONTAL }
+                  val tv = TextView(this).apply {
+                      textSize = 16f
+                      text = "1) Balonu başlat, izinleri ver.\n2) chess.com’da yeni oyun başlayınca balona dokun > Öğren (bir kere).\n3) Sıran gelince balona dokun > Hamleyi göster. Mavi nokta gideceğin kare, halka oynayacağın taş."
+                  }
+                  val btn = Button(this).apply { text = "Balonu başlat"; setOnClickListener { start() } }
+                  box.addView(tv); box.addView(btn); setContentView(box)
+                  if (android.os.Build.VERSION.SDK_INT >= 33) requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 2)
+              }
+
+              private fun start() {
+                  if (!Settings.canDrawOverlays(this)) {
+                      startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
+                      return
+                  }
+                  val mpm = getSystemService(MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+                  startActivityForResult(mpm.createScreenCaptureIntent(), 1)
+              }
+
+              @Deprecated("Deprecated in Java")
+              override fun onActivityResult(rq: Int, rs: Int, d: Intent?) {
+                  if (rq == 1 && rs == RESULT_OK && d != null) {
+                      startForegroundService(Intent(this, OverlayService::class.java).putExtra("code", rs).putExtra("data", d))
+                      moveTaskToBack(true)
+                  }
+              }
+          }
+
+          EOF_5
+          mkdir -p SatrancYardimci/app/src/main/java/com/satranc/yardimci
+          cat > SatrancYardimci/app/src/main/java/com/satranc/yardimci/OverlayService.kt <<'EOF_6'
+          package com.satranc.yardimci
+
+          import android.app.*
+          import android.content.Context
+          import android.content.Intent
+          import android.content.pm.ServiceInfo
+          import android.graphics.*
+          import android.graphics.drawable.GradientDrawable
+          import android.hardware.display.DisplayManager
+          import android.media.ImageReader
+          import android.media.projection.MediaProjection
+          import android.media.projection.MediaProjectionManager
+          import android.os.*
+          import android.util.Base64
+          import android.util.DisplayMetrics
+          import android.view.*
+          import android.webkit.JavascriptInterface
+          import android.webkit.WebView
+          import android.widget.LinearLayout
+          import android.widget.TextView
+          import android.widget.Toast
+          import org.json.JSONObject
+          import java.io.ByteArrayOutputStream
+          import kotlin.math.abs
+
+          class DotView(c: Context, val fx: Float, val fy: Float, val tx: Float, val ty: Float, val sq: Float) : View(c) {
+              private val p = Paint(Paint.ANTI_ALIAS_FLAG)
+              override fun onDraw(cv: Canvas) {
+                  p.color = 0xFF2F7BFF.toInt(); p.style = Paint.Style.STROKE; p.strokeWidth = sq * .07f
+                  cv.drawCircle(fx, fy, sq * .42f, p)
+                  p.style = Paint.Style.FILL; cv.drawCircle(tx, ty, sq * .2f, p)
+                  p.color = Color.WHITE; p.style = Paint.Style.STROKE; p.strokeWidth = sq * .04f
+                  cv.drawCircle(tx, ty, sq * .2f, p)
+              }
+          }
+
+          class OverlayService : Service() {
+              private lateinit var wm: WindowManager
+              private lateinit var web: WebView
+              private lateinit var bubble: TextView
+              private lateinit var menu: LinearLayout
+              private lateinit var bubbleLp: WindowManager.LayoutParams
+              private lateinit var menuLp: WindowManager.LayoutParams
+              private val h = Handler(Looper.getMainLooper())
+              private var projection: MediaProjection? = null
+              private var menuOpen = false
+              private var dot: View? = null
+              private var mode = "analyze"
+
+              override fun onBind(i: Intent?): IBinder? = null
+              private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
+              private fun toast(s: String) = Toast.makeText(this, s, Toast.LENGTH_LONG).show()
+              private fun lp(w: Int, hh: Int, flags: Int) =
+                  WindowManager.LayoutParams(w, hh, WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY, flags, PixelFormat.TRANSLUCENT)
+                      .apply { gravity = Gravity.TOP or Gravity.START }
+
+              override fun onStartCommand(i: Intent?, f: Int, id: Int): Int {
+                  getSystemService(NotificationManager::class.java)
+                      .createNotificationChannel(NotificationChannel("sat", "Satranç", NotificationManager.IMPORTANCE_LOW))
+                  val n = Notification.Builder(this, "sat").setContentTitle("Satranç yardımcısı çalışıyor")
+                      .setSmallIcon(android.R.drawable.ic_menu_view).build()
+                  startForeground(1, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION)
+                  val data = i?.getParcelableExtra<Intent>("data")
+                  if (data == null) { stopSelf(); return START_NOT_STICKY }
+                  val mpm = getSystemService(MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+                  projection = mpm.getMediaProjection(i.getIntExtra("code", 0), data)
+                  projection!!.registerCallback(object : MediaProjection.Callback() { override fun onStop() { stopSelf() } }, h)
+                  wm = getSystemService(WINDOW_SERVICE) as WindowManager
+                  setupWeb(); setupBubble()
+                  return START_NOT_STICKY
+              }
+
+              private fun setupWeb() {
+                  web = WebView(this)
+                  web.settings.javaScriptEnabled = true
+                  web.settings.domStorageEnabled = true
+                  web.addJavascriptInterface(object {
+                      @JavascriptInterface fun result(s: String) { h.post { onResult(s) } }
+                  }, "Android")
+                  web.loadUrl("file:///android_asset/engine.html")
+              }
+
+              private fun setupBubble() {
+                  bubble = TextView(this).apply {
+                      text = "♟"; textSize = 26f; gravity = Gravity.CENTER; setTextColor(Color.WHITE)
+                      background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(0xFF2F7BFF.toInt()) }
+                  }
+                  bubbleLp = lp(dp(54), dp(54), WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE).apply { x = 0; y = dp(300) }
+                  bubble.setOnTouchListener(object : View.OnTouchListener {
+                      var sx = 0; var sy = 0; var tx = 0f; var ty = 0f; var moved = false
+                      override fun onTouch(v: View, e: MotionEvent): Boolean {
+                          when (e.action) {
+                              MotionEvent.ACTION_DOWN -> { sx = bubbleLp.x; sy = bubbleLp.y; tx = e.rawX; ty = e.rawY; moved = false }
+                              MotionEvent.ACTION_MOVE -> {
+                                  val dx = e.rawX - tx; val dy = e.rawY - ty
+                                  if (abs(dx) > 10 || abs(dy) > 10) moved = true
+                                  if (moved) {
+                                      bubbleLp.x = sx + dx.toInt(); bubbleLp.y = sy + dy.toInt()
+                                      wm.updateViewLayout(bubble, bubbleLp); placeMenu()
+                                  }
+                              }
+                              MotionEvent.ACTION_UP -> if (!moved) toggleMenu()
+                          }
+                          return true
+                      }
+                  })
+                  menu = LinearLayout(this).apply {
+                      orientation = LinearLayout.VERTICAL; setPadding(dp(6), dp(6), dp(6), dp(6))
+                      background = GradientDrawable().apply { cornerRadius = dp(18).toFloat(); setColor(0xEE222222.toInt()) }
+                  }
+                  fun item(t: String, a: () -> Unit) = TextView(this).apply {
+                      text = t; textSize = 15f; setTextColor(Color.WHITE); setPadding(dp(16), dp(12), dp(16), dp(12))
+                      setOnClickListener { a() }
+                  }
+                  menu.addView(item("Hamleyi göster") { act("analyze") })
+                  menu.addView(item("Öğren (oyun başında)") { act("learn") })
+                  menu.addView(item("Kapat") { stopSelf() })
+                  menuLp = lp(WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE)
+                  wm.addView(bubble, bubbleLp)
+              }
+
+              private fun placeMenu() {
+                  menuLp.x = bubbleLp.x + dp(60); menuLp.y = bubbleLp.y
+                  if (menuOpen) wm.updateViewLayout(menu, menuLp)
+              }
+              private fun toggleMenu() {
+                  if (menuOpen) { wm.removeView(menu); menuOpen = false }
+                  else { placeMenu(); wm.addView(menu, menuLp); menuOpen = true }
+              }
+
+              private fun act(m: String) {
+                  if (menuOpen) toggleMenu()
+                  mode = m
+                  bubble.visibility = View.INVISIBLE
+                  h.postDelayed({ capture() }, 400)
+              }
+
+              private fun capture() {
+                  val dm = DisplayMetrics()
+                  @Suppress("DEPRECATION") wm.defaultDisplay.getRealMetrics(dm)
+                  val w = dm.widthPixels; val hp = dm.heightPixels
+                  val reader = ImageReader.newInstance(w, hp, PixelFormat.RGBA_8888, 2)
+                  var done = false
+                  val vd = projection!!.createVirtualDisplay("cap", w, hp, dm.densityDpi,
+                      DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, reader.surface, null, h)
+                  reader.setOnImageAvailableListener({ r ->
+                      val img = r.acquireLatestImage() ?: return@setOnImageAvailableListener
+                      if (done) { img.close(); return@setOnImageAvailableListener }
+                      done = true
+                      val pl = img.planes[0]
+                      val pad = pl.rowStride - pl.pixelStride * w
+                      val raw = Bitmap.createBitmap(w + pad / pl.pixelStride, hp, Bitmap.Config.ARGB_8888)
+                      raw.copyPixelsFromBuffer(pl.buffer); img.close()
+                      val bmp = Bitmap.createBitmap(raw, 0, 0, w, hp)
+                      vd.release(); r.close()
+                      bubble.visibility = View.VISIBLE
+                      send(bmp)
+                  }, h)
+              }
+
+              private fun send(bmp: Bitmap) {
+                  val bo = ByteArrayOutputStream()
+                  bmp.compress(Bitmap.CompressFormat.JPEG, 92, bo)
+                  val b64 = Base64.encodeToString(bo.toByteArray(), Base64.NO_WRAP)
+                  toast(if (mode == "analyze") "Düşünüyorum…" else "Öğreniyorum…")
+                  web.evaluateJavascript("$mode('data:image/jpeg;base64,$b64')", null)
+              }
+
+              private fun onResult(s: String) {
+                  val j = JSONObject(s)
+                  if (j.has("err")) { toast(j.getString("err")); return }
+                  if (mode == "learn") { toast(j.getString("msg")); return }
+                  toast("Hamle: " + j.getString("san"))
+                  removeDot()
+                  val v = DotView(this, j.getDouble("fx").toFloat(), j.getDouble("fy").toFloat(),
+                      j.getDouble("tx").toFloat(), j.getDouble("ty").toFloat(), j.getDouble("sq").toFloat())
+                  val p = lp(WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.MATCH_PARENT,
+                      WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                          WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS)
+                  p.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+                  wm.addView(v, p); dot = v
+                  h.postDelayed({ removeDot() }, 6000)
+              }
+
+              private fun removeDot() { dot?.let { try { wm.removeView(it) } catch (e: Exception) {} }; dot = null }
+
+              override fun onDestroy() {
+                  removeDot()
+                  try { wm.removeView(bubble) } catch (e: Exception) {}
+                  if (menuOpen) try { wm.removeView(menu) } catch (e: Exception) {}
+                  projection?.stop()
+                  super.onDestroy()
+              }
+          }
+
+          EOF_6
+          mkdir -p SatrancYardimci/app/src/main/assets
+          cat > SatrancYardimci/app/src/main/assets/engine.html <<'EOF_7'
+          <!DOCTYPE html><html><head><meta charset="utf-8">
+          <script src="https://cdnjs.cloudflare.com/ajax/libs/chess.js/0.10.3/chess.min.js"></script>
+          </head><body><script>
+          const G=16;let tpl=null;
+          try{tpl=JSON.parse(localStorage.getItem('tpl'));}catch(e){}
+          function near(r,g,b,R,Gc,B){return Math.abs(r-R)<14&&Math.abs(g-Gc)<14&&Math.abs(b-B)<14;}
+
+          function readBoard(cv){
+            const w=cv.width,h=cv.height,d=cv.getContext('2d').getImageData(0,0,w,h).data;
+            const cols=new Uint32Array(w),rows=new Uint32Array(h);
+            for(let y=0;y<h;y++)for(let x=0;x<w;x++){
+              const i=(y*w+x)*4,r=d[i],g=d[i+1],b=d[i+2];
+              if(near(r,g,b,238,238,210)||near(r,g,b,118,150,86)){cols[x]++;rows[y]++;}
+            }
+            const ext=(a)=>{let m=0;for(const v of a)if(v>m)m=v;if(m<20)return null;const t=m*0.3;let s=-1,e=-1;for(let i=0;i<a.length;i++)if(a[i]>t){if(s<0)s=i;e=i;}return[s,e+1];};
+            const ex=ext(cols),ey=ext(rows);
+            if(!ex||!ey)return null;
+            const bw=ex[1]-ex[0],bh=ey[1]-ey[0];
+            if(bw<160||Math.abs(bw-bh)>Math.max(bw,bh)*0.1)return null;
+            const sq=(bw+bh)/16,x0=ex[0],y0=ey[0];
+            const vecs=[],sums=[];
+            for(let r=0;r<8;r++){vecs.push([]);sums.push([]);
+              for(let c=0;c<8;c++){
+                const v=new Float32Array(G*G),cs=sq/G;let s=0;
+                for(let j=0;j<G;j++)for(let i=0;i<G;i++){
+                  let n=0;
+                  for(let b=0;b<3;b++)for(let a=0;a<3;a++){
+                    const px=Math.min(w-1,Math.floor(x0+c*sq+(i+(a+.5)/3)*cs)),py=Math.min(h-1,Math.floor(y0+r*sq+(j+(b+.5)/3)*cs));
+                    const k=(py*w+px)*4;
+                    if(0.299*d[k]+0.587*d[k+1]+0.114*d[k+2]<90)n++;
+                  }
+                  v[j*G+i]=n/9;s+=n/9;
+                }
+                vecs[r].push(v);sums[r].push(s);
+              }
+            }
+            return{x0,y0,sq,vecs,sums};
+          }
+
+          function classify(v){
+            let best=null,bd=1e9;
+            for(const k in tpl){const t=tpl[k];let s=0;for(let i=0;i<G*G;i++)s+=Math.abs(v[i]-t[i]);if(s<bd){bd=s;best=k;}}
+            return best;
+          }
+
+          function buildFen(b){
+            const disp=[];let wTop=0,wBot=0;
+            for(let r=0;r<8;r++){disp.push([]);for(let c=0;c<8;c++){
+              const p=b.sums[r][c]<4?null:classify(b.vecs[r][c]);
+              disp[r].push(p);
+              if(p&&p===p.toUpperCase()){if(r<4)wTop++;else wBot++;}
+            }}
+            const fl=wTop>wBot;
+            const ab=[];for(let i=0;i<8;i++)ab.push(new Array(8).fill(null));
+            for(let r=0;r<8;r++)for(let c=0;c<8;c++)ab[fl?7-r:r][fl?7-c:c]=disp[r][c];
+            const rows=ab.map(row=>{let s='',n=0;for(const p of row){if(!p)n++;else{if(n){s+=n;n=0;}s+=p;}}if(n)s+=n;return s;});
+            let cs='';
+            if(ab[7][4]==='K'){if(ab[7][7]==='R')cs+='K';if(ab[7][0]==='R')cs+='Q';}
+            if(ab[0][4]==='k'){if(ab[0][7]==='r')cs+='k';if(ab[0][0]==='r')cs+='q';}
+            return{fen:rows.join('/')+' '+(fl?'b':'w')+' '+(cs||'-')+' - 0 1',fl};
+          }
+
+          /* ---- Basit satranç motoru (alfa-beta + sessizlik araması) ---- */
+          const V={p:100,n:320,b:330,r:500,q:900,k:0};
+          function think(fen,ms){
+            const g=new Chess();g.load(fen);
+            const t0=Date.now(),TO={};let nodes=0;
+            function ev(){
+              let s=0;const bd=g.board();
+              for(let r=0;r<8;r++)for(let c=0;c<8;c++){
+                const p=bd[r][c];if(!p)continue;
+                const cen=(3.5-Math.abs(c-3.5))+(3.5-Math.abs(r-3.5));
+                let v=V[p.type];
+                if(p.type==='p')v+=(p.color==='w'?6-r:r-1)*8+cen*2;
+                else if(p.type!=='k')v+=cen*4;
+                s+=p.color==='w'?v:-v;
+              }
+              return g.turn()==='w'?s:-s;
+            }
+            const sc=m=>(m.captured?10*V[m.captured]-V[m.piece]:0)+(m.promotion?800:0);
+            const ord=a=>a.sort((x,y)=>sc(y)-sc(x));
+            function tick(){if((++nodes&255)===0&&Date.now()-t0>ms)throw TO;}
+            function q(al,be,d){
+              tick();let s=ev();if(s>=be)return s;if(s>al)al=s;if(d<=0)return s;
+              const mv=ord(g.moves({verbose:true}).filter(m=>m.captured||m.promotion));
+              for(const m of mv){g.move(m);const v=-q(-be,-al,d-1);g.undo();if(v>=be)return v;if(v>al)al=v;}
+              return al;
+            }
+            function nm(d,al,be,ply){
+              tick();if(d<=0)return q(al,be,4);
+              const mv=g.moves({verbose:true});
+              if(!mv.length)return g.in_check()?-30000+ply:0;
+              ord(mv);
+              for(const m of mv){g.move(m);const v=-nm(d-1,-be,-al,ply+1);g.undo();if(v>=be)return v;if(v>al)al=v;}
+              return al;
+            }
+            const root=g.moves({verbose:true});
+            if(!root.length)return null;
+            ord(root);
+            let best=root[0],depth=0;
+            for(let d=1;d<=8;d++){
+              try{
+                let a=-1e5,bm=null;
+                const list=[best,...root.filter(m=>m!==best)];
+                for(const m of list){g.move(m);const v=-nm(d-1,-1e5,-a,1);g.undo();if(v>a||!bm){a=v;bm=m;}}
+                best=bm;depth=d;
+                if(a>29000)break;
+              }catch(e){if(e!==TO)throw e;g.load(fen);break;}
+            }
+            return{from:best.from,to:best.to,san:best.san,depth};
+          }
+
+          function out(o){Android.result(JSON.stringify(o));}
+          function loadImg(u){return new Promise((ok,no)=>{const i=new Image();i.onload=()=>{const c=document.createElement('canvas');c.width=i.width;c.height=i.height;c.getContext('2d').drawImage(i,0,0);ok(c);};i.onerror=()=>no('görüntü okunamadı');i.src=u;});}
+          async function learn(u){try{
+           const b=readBoard(await loadImg(u));
+           if(!b)return out({err:'Tahta bulunamadı (yeşil tema, tahta tam görünsün)'});
+           let top=0,bot=0;for(let c=0;c<8;c++){top+=b.sums[0][c];bot+=b.sums[7][c];}
+           const fl=bot>top,back='rnbqkbnr',acc={},cnt={};
+           for(let r=0;r<8;r++)for(let c=0;c<8;c++){
+            const ar=fl?7-r:r,af=fl?7-c:c;let p=null;
+            if(ar===0)p=back[af];else if(ar===1)p='p';else if(ar===6)p='P';else if(ar===7)p=back[af].toUpperCase();
+            const s=b.sums[r][c];
+            if(p===null){if(s>=4)return out({err:'Başlangıç dizilişi değil'});continue;}
+            if(s<4)return out({err:'Başlangıç dizilişi tam görünmüyor'});
+            if(!acc[p]){acc[p]=new Float32Array(G*G);cnt[p]=0;}
+            for(let i=0;i<G*G;i++)acc[p][i]+=b.vecs[r][c][i];
+            cnt[p]++;
+           }
+           const o={};for(const k in acc)o[k]=Array.from(acc[k],v=>v/cnt[k]);
+           tpl=o;try{localStorage.setItem('tpl',JSON.stringify(o));}catch(e){}
+           out({ok:1,msg:'Taşlar öğrenildi'});
+          }catch(e){out({err:''+e});}}
+          async function analyze(u){try{
+           if(!tpl)return out({err:'Önce oyun başında Öğren’e dokun'});
+           const b=readBoard(await loadImg(u));
+           if(!b)return out({err:'Tahta bulunamadı'});
+           const{fen,fl}=buildFen(b);const g=new Chess();
+           if(!g.load(fen))return out({err:'Tahta okunamadı, tekrar dene'});
+           await new Promise(r=>setTimeout(r,30));
+           const r=think(fen,2500);
+           if(!r)return out({err:'Yasal hamle yok'});
+           const pos=s=>{const file=s.charCodeAt(0)-97,rank=+s[1];const c=fl?7-file:file,rw=fl?rank-1:8-rank;return[b.x0+(c+.5)*b.sq,b.y0+(rw+.5)*b.sq];};
+           const[fx,fy]=pos(r.from),[tx,ty]=pos(r.to);
+           out({ok:1,san:r.san,fx,fy,tx,ty,sq:b.sq});
+          }catch(e){out({err:''+e});}}
+          </script></body></html>
+
+          EOF_7
+      - name: Derle
+        working-directory: SatrancYardimci
+        run: gradle assembleDebug --no-daemon
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SatrancYardimci-apk
+          path: SatrancYardimci/app/build/outputs/apk/debug/app-debug.apk
